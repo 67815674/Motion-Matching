@@ -32,7 +32,7 @@
 UDPsender udp_sender;
 
 static float g_desired_yaw = 0.0f;       // 累积航向角
-static float g_max_yaw_rate = 2.5f;      // rad/s，最大转速（可调）
+static float g_max_yaw_rate = PI/2;      // rad/s，最大转速（可调）
 
 
 static inline Vector3 to_Vector3(vec3 v)
@@ -141,6 +141,40 @@ vec3 gamepad_get_stick(int stick, const float deadzone = 0.2f)
     }
     
     return vec3(gamepadx, 0.0f, gamepady);
+}
+
+static inline vec3 enforce_min_forward_for_move_or_turn(
+    vec3 left,            // 左摇杆 (x侧移, z前后)
+    vec3 right,           // 右摇杆 (这里用 right.x 判断转弯输入)
+    bool desired_strafe,  // true=右摇杆控制相机，不算“转弯”
+    float min_abs_z = 0.4f,
+    float z_active_eps = 0.01f,
+    float turn_active_eps = 0.01f)
+{
+    // 1) 左摇杆z有输入：前进/后退都要抬底（保符号）
+    if (fabsf(left.z) > z_active_eps)
+    {
+        float sign = (left.z < 0.0f) ? -1.0f : +1.0f;
+        if (fabsf(left.z) < min_abs_z) left.z = sign * min_abs_z;
+    }
+    else
+    {
+        // 2) 左摇杆z≈0：只有在“转弯模式”且右摇杆x有输入时，强制最小前进
+        //    desired_strafe=true 时右摇杆用于相机，不触发这条
+        bool turning = (!desired_strafe) && (fabsf(right.x) > turn_active_eps);
+
+        if (turning)
+        {
+            left.z = +0.4F; // 转弯时保证最小前进
+        }
+        // 3) 否则就是纯侧移或静止：不改 z（保持0）
+    }
+
+    // 可选：避免插入z后长度>1导致速度超范围
+    float m = length(left);
+    if (m > 1.0f) left = left / m;
+
+    return left;
 }
 
 //--------------------------------------
@@ -1554,10 +1588,16 @@ int main(void)
         // --- Combined Gamepad + Keyboard Input ---
         vec3 raw_input = vec3();
         // 优先使用游戏手柄输入
+        // 优先使用游戏手柄输入
         if (IsGamepadAvailable(GAMEPAD_PLAYER))
         {
-            raw_input = gamepad_get_stick(GAMEPAD_STICK_LEFT);
+            // ✅ 关键：前/后抬底 + 转弯抬底 + 纯侧移不抬底
+            raw_input = enforce_min_forward_for_move_or_turn(
+                gamepadstick_left,
+                gamepadstick_right,   // 右摇杆用于判断转弯
+                desired_strafe);
         }
+
         // 如果没有有效的手柄输入，则使用键盘 WASD
         if (length(raw_input) < 0.01f)
         {
@@ -1572,7 +1612,8 @@ int main(void)
         }
         // 设置最终输入
         gamepadstick_left = raw_input;
-        TraceLog(LOG_INFO, "pad_left: x=%f z=%f", gamepadstick_left.x, gamepadstick_left.z);    
+        TraceLog(LOG_INFO, "pad_left: x=%f z=%f", gamepadstick_left.x, gamepadstick_left.z);
+        TraceLog(LOG_INFO, "pad_right: x=%f z=%f", gamepadstick_right.x, gamepadstick_right.z);    
         // Get the desired gait (walk / run)
         desired_gait_update(
             desired_gait,
