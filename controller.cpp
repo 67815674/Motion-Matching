@@ -1208,7 +1208,29 @@ int main(void)
     SetConfigFlags(FLAG_VSYNC_HINT);
     SetConfigFlags(FLAG_MSAA_4X_HINT);
     InitWindow(screen_width, screen_height, "raylib [data vs code driven displacement]");
-    SetTargetFPS(60);
+    
+    // Check if window initialization was successful
+    if (!IsWindowReady()) {
+        TraceLog(LOG_ERROR, "Failed to initialize window. GLFW not initialized properly.");
+        return -1;
+    }
+    
+    SetTargetFPS(50);
+    
+    char *paddb = LoadFileText("./resources/gamecontrollerdb.txt");
+    if (paddb) {
+        int added = SetGamepadMappings(paddb);
+        TraceLog(LOG_INFO, "mappings added: %d", added);
+        UnloadFileText(paddb);
+    } else {
+        TraceLog(LOG_WARNING, "failed to load gamecontrollerdb.txt");
+    }
+
+    TraceLog(LOG_INFO, "avail=%d name=%s axisCount=%d btnPressed=%d",
+         IsGamepadAvailable(GAMEPAD_PLAYER),
+         GetGamepadName(GAMEPAD_PLAYER),
+         GetGamepadAxisCount(GAMEPAD_PLAYER),
+         GetGamepadButtonPressed());
     
     // Camera
 
