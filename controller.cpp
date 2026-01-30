@@ -15,9 +15,20 @@
 #include "database.h"
 #include "nnet.h"
 #include "lmm.h"
+#include "gamepad.hpp"
+#include "udpsender.h"
 
 #include <initializer_list>
 #include <functional>
+#include <time.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <unistd.h>
+#include <sys/time.h>
+#include <ctime>
+#include <string.h>
+#include <stdio.h>
 
 //--------------------------------------
 
@@ -90,7 +101,7 @@ Mesh make_character_mesh(character& c)
 
 enum
 {
-    GAMEPAD_PLAYER = 0,
+    GAMEPAD_PLAYER = 3,
 };
 
 enum
@@ -101,8 +112,14 @@ enum
 
 vec3 gamepad_get_stick(int stick, const float deadzone = 0.2f)
 {
-    float gamepadx = GetGamepadAxisMovement(GAMEPAD_PLAYER, stick == GAMEPAD_STICK_LEFT ? GAMEPAD_AXIS_LEFT_X : GAMEPAD_AXIS_RIGHT_X);
-    float gamepady = GetGamepadAxisMovement(GAMEPAD_PLAYER, stick == GAMEPAD_STICK_LEFT ? GAMEPAD_AXIS_LEFT_Y : GAMEPAD_AXIS_RIGHT_Y);
+    float gamepadx = GetGamepadAxisMovement(
+        GAMEPAD_PLAYER,
+        stick == GAMEPAD_STICK_LEFT ? GAMEPAD_AXIS_LEFT_X : GAMEPAD_AXIS_RIGHT_X);
+
+    float gamepady = GetGamepadAxisMovement(
+        GAMEPAD_PLAYER,
+        stick == GAMEPAD_STICK_LEFT ? GAMEPAD_AXIS_LEFT_Y : GAMEPAD_AXIS_RIGHT_Y);
+
     float gamepadmag = sqrtf(gamepadx*gamepadx + gamepady*gamepady);
     
     if (gamepadmag > deadzone)
@@ -1208,30 +1225,11 @@ int main(void)
     SetConfigFlags(FLAG_VSYNC_HINT);
     SetConfigFlags(FLAG_MSAA_4X_HINT);
     InitWindow(screen_width, screen_height, "raylib [data vs code driven displacement]");
-    
-    // Check if window initialization was successful
-    if (!IsWindowReady()) {
-        TraceLog(LOG_ERROR, "Failed to initialize window. GLFW not initialized properly.");
-        return -1;
-    }
-    
     SetTargetFPS(50);
-    
-    char *paddb = LoadFileText("./resources/gamecontrollerdb.txt");
-    if (paddb) {
-        int added = SetGamepadMappings(paddb);
-        TraceLog(LOG_INFO, "mappings added: %d", added);
-        UnloadFileText(paddb);
-    } else {
-        TraceLog(LOG_WARNING, "failed to load gamecontrollerdb.txt");
-    }
 
-    TraceLog(LOG_INFO, "avail=%d name=%s axisCount=%d btnPressed=%d",
-         IsGamepadAvailable(GAMEPAD_PLAYER),
-         GetGamepadName(GAMEPAD_PLAYER),
-         GetGamepadAxisCount(GAMEPAD_PLAYER),
-         GetGamepadButtonPressed());
-    
+    // gamepad
+    gamePadClass gamepad(GAMEPAD_PLAYER);
+
     // Camera
 
     Camera3D camera = { 0 };
@@ -1274,6 +1272,12 @@ int main(void)
     Mesh character_mesh = make_character_mesh(character_data);
     Model character_model = LoadModelFromMesh(character_mesh);
     character_model.materials[0].shader = character_shader;
+
+    // UDP配置参数
+    UDPsender udp_sender;
+    const char* UDP_TARGET_IP = "127.0.0.1";  // 目标IP
+    const int UDP_TARGET_PORT = 8000;         // 目标端口
+    bool udp_init_result = udp_sender.init_udp(UDP_TARGET_IP, UDP_TARGET_PORT);
     
     // Load Animation Data and build Matching Database
     
@@ -1493,7 +1497,7 @@ int main(void)
     
     // Learned Motion Matching
     
-    bool lmm_enabled = false;
+    bool lmm_enabled = true;
     
     nnet decompressor, stepper, projector;    
     nnet_load(decompressor, "./resources/decompressor.bin");
@@ -1512,14 +1516,15 @@ int main(void)
     
     // Go
 
-    float dt = 1.0f / 60.0f;
+    float dt = 1.0f / 50.0f;
 
     auto update_func = [&]()
     {
       
         // Get gamepad stick states
-        vec3 gamepadstick_left = gamepad_get_stick(GAMEPAD_STICK_LEFT);
-        vec3 gamepadstick_right = gamepad_get_stick(GAMEPAD_STICK_RIGHT);
+        gamepad.gamepadUpdate();
+        vec3 gamepadstick_left = gamepad.leftstick;
+        vec3 gamepadstick_right = gamepad.rightstick;
         
         // Get if strafe is desired
         bool desired_strafe = desired_strafe_update();
@@ -2481,7 +2486,20 @@ int main(void)
             TextFormat("%5.3f", ik_unlock_radius), 
             &ik_unlock_radius, 0.0f, 0.5f);
         
-        //---------
+        // *** UDP sender UI ***
+        float ui_udp_hei = 550;  // 调整到合适的位置
+        GuiGroupBox((Rectangle){ 970, ui_udp_hei, 290, 100 }, "UDP Streaming");
+        GuiCheckBox(
+            (Rectangle){ 990, ui_udp_hei + 30, 20, 20 },
+            "Enable UDP Streaming",
+            &udp_sender.udp_enabled);
+        GuiLabel((Rectangle){ 990, ui_udp_hei + 60, 200, 20 }, 
+                TextFormat("Target IP Port: %s:%d", UDP_TARGET_IP, UDP_TARGET_PORT));
+        // UDP发送
+        if (udp_sender.udp_enabled && udp_sender.udp_initialized) {
+            // udp_sender.send_frame_udp(bone_positions, bone_rotations, db.bone_parents);
+            udp_sender.send_frame_udp(global_bone_positions, global_bone_rotations);
+        }
 
         EndDrawing();
 
